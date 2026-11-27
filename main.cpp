@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cmath>
 #include <algorithm>
+#include <limits>
 #include "vec3d.h"
 
 using namespace std;
@@ -23,6 +24,11 @@ struct Vertice {
 
 struct Ponto2D {
     int x, y;
+    double z; // profundidade para z-buffer
+};
+
+struct Cruzamento {
+    double x, z;
 };
 
 const double XMIN = -8.0, XMAX = 8.0;
@@ -31,11 +37,12 @@ const int WIDTH = SCREEN_WIDTH;
 const int HEIGHT = SCREEN_HEIGHT;
 
 std::vector<uint32_t> buffer(WIDTH * HEIGHT, 0xFFFFFFFF); // AARRGGBB (transparencia, R, G, B)
+std::vector<double> zbuffer(WIDTH * HEIGHT, std::numeric_limits<double>::max()); 
 std::vector<int> triang;
 std::vector<Vertice> verts;
 
 const uint32_t coresFace[6] = { // melhor para ver cada face
-    0xFFFF0000,
+    0xFFFF0000, 
     0xFF00AA00,
     0xFFFFFF00,
     0xFFFF00FF,
@@ -130,7 +137,7 @@ vec3d rotY(vec3d v, double ang) {
 Ponto2D SRT(const vec3d& p) {
     double x = (p.x - XMIN) / (XMAX - XMIN) * WIDTH;
     double y = (1.0 - (p.y - YMIN) / (YMAX - YMIN)) * HEIGHT;
-    return { (int)std::lround(x), (int)std::lround(y) };
+    return { (int)std::lround(x), (int)std::lround(y), p.z };
 }
 
 void fillpoly(const std::vector<Ponto2D>& pontos, uint32_t cor) {
@@ -150,8 +157,10 @@ void fillpoly(const std::vector<Ponto2D>& pontos, uint32_t cor) {
     int Ns = yMax - yMin;
     if (Ns <= 0) return;
 
-    std::vector<std::vector<double>> tabelaX(Ns);
+    std::vector<std::vector<Cruzamento>> tabela(Ns); 
+    //std::vector<std::vector<double>> tabelaX(Ns);
 
+    // loop das arestas
     for (int i = 0; i < n; ++i) {
         Ponto2D atual = pontos[i];
         Ponto2D prox = pontos[(i + 1) % n];
@@ -169,32 +178,82 @@ void fillpoly(const std::vector<Ponto2D>& pontos, uint32_t cor) {
         double Tx = (double)(p2.x - p1.x) / (p2.y - p1.y);
         double x = p1.x;
 
+        double Tz = (double)(p2.z - p1.z) / (p2.y - p1.y);
+        double z = p1.z;
+
         int inicio = std::max(p1.y, yMin);
         int fim = std::min(p2.y, yMax);
 
         x += (inicio - p1.y) * Tx;
 
         for (int y = inicio; y < fim; ++y) {
-            tabelaX[y - yMin].push_back(x);
+            tabela[y - yMin].push_back({x, z});
             x += Tx;
+            z += Tz;
         }
     }
 
     for (int indice = 0; indice < Ns; ++indice) {
-        std::vector<double>& listaX = tabelaX[indice];
-        std::sort(listaX.begin(), listaX.end());
+        std::vector<Cruzamento>& listaX = tabela[indice];
+        std::sort(listaX.begin(), listaX.end(), [](const Cruzamento& a, const Cruzamento& b) { 
+            return a.x < b.x; 
+        });
 
         int y = yMin + indice;
 
         for (size_t j = 0; j + 1 < listaX.size(); j += 2) {
-            int xIni = (int)std::ceil(listaX[j]);
-            int xFim = (int)std::floor(listaX[j + 1]);
+            Cruzamento esq = listaX[j];
+            Cruzamento dir = listaX[j + 1];
+            
+            int xIni = (int)std::ceil(esq.x); 
+            int xFim = (int)std::floor(dir.x);
 
+            double Tzspan = 0.0;
+            if (dir.x != esq.x) {
+                Tzspan = (dir.z - esq.z) / (dir.x - esq.x);
+            }
+            
             for (int x = xIni; x <= xFim; ++x) {
-                pixel(x, y, cor);
+                double z = esq.z + (x - esq.x) * Tzspan; // interpolacao linear do z
+                int idx = y * WIDTH + x;
+                
+                // menor z é mais prox
+                if (x >=0 && x < WIDTH && z < zbuffer[idx]) {
+                    zbuffer[idx] = z;
+                    pixel(x, y, cor);                
+                }
             }
         }
     }
+}
+
+/*
+void sombConstante(const vec3d& normal, uint32_t cor) {
+    double intensidade = std::max(0.0, normal.z); // intensidade baseada na componente z da normal
+    uint8_t r = (cor >> 16) & 0xFF;
+    uint8_t g = (cor >> 8) & 0xFF;
+    uint8_t b = cor & 0xFF;
+
+    r = (uint8_t)(r * intensidade);
+    g = (uint8_t)(g * intensidade);
+    b = (uint8_t)(b * intensidade);
+
+    cor = (0xFF << 24) | (r << 16) | (g << 8) | b; // reconstruir a cor com a nova intensidade
+}
+*/
+
+void ilumDifusa(const vec3d& normal, uint32_t& cor) {
+
+    double intensidade = 0.2 + 0.8 * std::max(0.0, normal.z); // intensidade baseada na componente z da normal
+    uint8_t r = (cor >> 16) & 0xFF;
+    uint8_t g = (cor >> 8) & 0xFF;
+    uint8_t b = cor & 0xFF;
+
+    r = (uint8_t)(r * intensidade);
+    g = (uint8_t)(g * intensidade);
+    b = (uint8_t)(b * intensidade);
+
+    cor = (0xFF << 24) | (r << 16) | (g << 8) | b; // reconstruir a cor com a nova intensidade
 }
 
 // cenario estatico 
@@ -240,10 +299,13 @@ int main(int argc, char* argv[]) {
         // loop para preencher a cor de fundo
         for (int y = 0; y < HEIGHT; ++y) {
             for (int x = 0; x < WIDTH; ++x) {
-                buffer[y * WIDTH + x] = 0xFF0000FF;
+                buffer[y * WIDTH + x] = 0xFF000000;
+                zbuffer[y * WIDTH + x] = std::numeric_limits<double>::max(); // resetar z-buffer para cada frame
             }
         }
 
+        /*
+        loop de rasterizacao antigo
         // percorrer os triangulos, converter cada posicao e preencher o poligono
         for (size_t i = 0; i < triang.size(); i += 3) {
             std::vector<Ponto2D> tri = {
@@ -251,6 +313,24 @@ int main(int argc, char* argv[]) {
             };
 
             fillpoly(tri, coresFace[i / 6]);
+        }
+        */
+
+        for (size_t i = 0; i < triang.size (); i+=6){
+
+            uint32_t cor = coresFace[i / 6];
+            ilumDifusa(verts[triang[i]].normal, cor); 
+            
+            for (size_t j = 0; j < 6; j+=3){
+
+                std::vector<Ponto2D> tri = {
+                    SRT(verts[triang[i + j]].pos), 
+                    SRT(verts[triang[i + j + 1]].pos), 
+                    SRT(verts[triang[i + j + 2]].pos)
+                };
+
+                fillpoly(tri, cor);
+            }
         }
 
         // exibir o buffer
