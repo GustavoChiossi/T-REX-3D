@@ -18,12 +18,11 @@ def sub(a: Vec3d, b: Vec3d) -> Vec3d:
 def escalar(a: Vec3d, s: float) -> Vec3d:
     return Vec3d(a.x * s, a.y * s, a.z * s)
 
-def vetorial(a: Vec3d, b: Vec3d) -> Vec3d:
-    return Vec3d(
-        a.y * b.z - a.z * b.y,
-        a.z * b.x - a.x * b.z,
-        a.x * b.y - a.y * b.x,
-    )
+def prod_escalar(a: Vec3d, b: Vec3d) -> float:
+    return a.x * b.x + a.y * b.y + a.z * b.z
+
+def prod_vetorial(a: Vec3d, b: Vec3d) -> Vec3d:
+    return Vec3d(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x,)
 
 def comprimento(a: Vec3d) -> float:
     return math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)

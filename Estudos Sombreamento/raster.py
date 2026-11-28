@@ -1,12 +1,11 @@
 # buffers e fillpoly
 
-import numpy as np
 import math
+import numpy as np
 
 WIDTH = 1280
 HEIGHT = 720
 FUNDO = (255, 0, 255)
-
 XMIN, XMAX = 0, WIDTH - 1
 YMIN, YMAX = 0, HEIGHT - 1
 
@@ -27,21 +26,17 @@ def srt(p):
 
 # como base o do trabalho 1, mas adaptado p triangulos e com interpolacao de z
 def fillpoly(pontos, cor):
-
     y_min = min(p[1] for p in pontos)
     y_max = max(p[1] for p in pontos)
-
     y_min = max(y_min, 0)
     y_max = min(y_max, HEIGHT - 1)
 
     # Percorrer as linhas horizontais
     for y in range(y_min, y_max + 1):
-
         lista = []
 
         # Percorrer as arestas do triangulo
         for i in range(len(pontos)):
-
             atual = pontos[i]
             prox = pontos[(i + 1) % len(pontos)]
 
@@ -58,7 +53,6 @@ def fillpoly(pontos, cor):
 
             inicio = max(p1[1], y_min)
             fim = min(p2[1], y_max + 1)
-
             x = p1[0] + (y - p1[1]) * Tx
             z = p1[2] + (y - p1[1]) * Tz
 
@@ -70,21 +64,89 @@ def fillpoly(pontos, cor):
 
         # Preencher intervalos entre pares
         for j in range(0, len(lista) - 1, 2):
-
             (x_esq, z_esq), (x_dir, z_dir) = lista[j], lista[j + 1]
-
             x_ini = math.ceil(x_esq)
             x_fim = math.floor(x_dir)
-
             Tz_span = 0.0
 
             if x_dir != x_esq:
                 Tz_span = (z_dir - z_esq) / (x_dir - x_esq)
 
             for x in range(x_ini, x_fim + 1):
-
                 z = z_esq + (x - x_esq) * Tz_span
 
                 if 0 <= x < WIDTH and 0 <= y < HEIGHT and z < z_buf[y, x]:
                     z_buf[y, x] = z
                     cor_buf[y, x] = cor
+
+def fillpoly_gouraud(pontos, cores):
+    y_min = min(p[1] for p in pontos)
+    y_max = max(p[1] for p in pontos)
+    y_min = max(y_min, 0)
+    y_max = min(y_max, HEIGHT - 1)
+
+    # percorrer as linhas horizontais
+    for y in range(y_min, y_max + 1):
+        lista = []
+
+        # percorrer as arestas do triangulo
+        for i in range(len(pontos)):
+            atual = pontos[i]
+            prox = pontos[(i + 1) % len(pontos)]
+
+            cor_atual = cores[i]
+            cor_prox = cores[(i + 1) % len(cores)]
+
+            if atual[1] < prox[1]:
+                p1, p2 = atual, prox
+                c1, c2 = cor_atual, cor_prox
+            else:
+                p1, p2 = prox, atual
+                c1, c2 = cor_prox, cor_atual
+
+            if p1[1] == p2[1]:
+                continue
+
+            Ty = (p2[1] - p1[1])
+            Tx = (p2[0] - p1[0]) / Ty
+            Tz = (p2[2] - p1[2]) / Ty
+            Tc = [(c2[k] - c1[k]) / Ty for k in range(3)]
+
+            inicio = max(p1[1], y_min)
+            fim = min(p2[1], y_max + 1)
+
+            x = p1[0] + (y - p1[1]) * Tx
+            z = p1[2] + (y - p1[1]) * Tz
+            cor = [c1[k] + (y - p1[1]) * Tc[k] for k in range(3)]
+
+            if inicio <= y < fim:
+                lista.append((x, z, cor, Tx, Tz, Tc))
+
+        # ordenar cruzamentos pelo x
+        lista.sort(key=lambda p: p[0])
+
+        # preencher intervalos entre pares
+        for j in range(0, len(lista) - 1, 2):
+            esq = lista[j]
+            dir = lista[j + 1]
+
+            x_esq, z_esq, cor_esq, Tx_esq, Tz_esq, Tc_esq = esq
+            x_dir, z_dir, cor_dir, Tx_dir, Tz_dir, Tc_dir = dir
+
+            x_ini = math.ceil(x_esq)
+            x_fim = math.floor(x_dir)
+
+            Tz_span = 0.0
+            Tc_span = [0.0, 0.0, 0.0]
+
+            if x_dir != x_esq:
+                Tz_span = (z_dir - z_esq) / (x_dir - x_esq)
+                Tc_span = [(cor_dir[k] - cor_esq[k]) / (x_dir - x_esq) for k in range(3)]
+
+            for x in range(x_ini, x_fim + 1):
+                z = z_esq + (x - x_esq) * Tz_span
+                cor = [cor_esq[k] + (x - x_esq) * Tc_span[k] for k in range(3)]
+
+                if 0 <= x < WIDTH and 0 <= y < HEIGHT and z < z_buf[y, x]:
+                    z_buf[y, x] = z
+                    cor_buf[y, x] = tuple(int(max(0, min(255, c))) for c in cor)
