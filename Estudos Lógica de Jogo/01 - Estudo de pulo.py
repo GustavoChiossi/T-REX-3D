@@ -1,3 +1,7 @@
+# REFS:
+# https://coddy.tech/learn/pt/pygame/game_rules/jump
+# https://github.com/Rafaration/FillPoly
+
 import pygame
 
 # inicializa o pygame
