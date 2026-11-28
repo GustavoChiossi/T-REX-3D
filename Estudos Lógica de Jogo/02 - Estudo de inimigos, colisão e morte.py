@@ -59,10 +59,13 @@ COR_INIMIGO = VERMELHO_ESCURO
 # Comportamento do Inimigo
 VELOCIDADE_X = -10
 
+# Ativação ou não dos colliders
+COLLIDERS = True
+
 # ============================================================
 
 class Jogador:
-    def __init__(self, collider_ativo = False):
+    def __init__(self):
         largura = TAM_JOGADOR_X * 2
         altura = TAM_JOGADOR_Y * 2
 
@@ -72,7 +75,7 @@ class Jogador:
         self.no_chao = True
         self.vivo = True
 
-        self.collider_ativo = collider_ativo
+        self.collider_ativo = COLLIDERS
 
     def __del__ (self):
         self.vivo = False
@@ -114,7 +117,7 @@ class Jogador:
             pygame.draw.rect(screen, PRETO, self.rect, 2)
 
 class Inimigo:
-    def __init__(self, collider_ativo = False):
+    def __init__(self):
         largura = TAM_INIMIGO_X * 2
         altura = TAM_INIMIGO_Y * 2
 
@@ -125,7 +128,7 @@ class Inimigo:
         self.vivo = True
         self.vel_x = VELOCIDADE_X
 
-        self.collider_ativo = collider_ativo
+        self.collider_ativo = COLLIDERS
     
     def __del__(self):
         self.vivo = False
@@ -169,9 +172,9 @@ clock = pygame.time.Clock()
 pygame.display.set_caption('Cenário')
 
 # Desenho da esfera (personagem)
-JOGADOR = Jogador(True)
+JOGADOR = Jogador()
 
-INIMIGO = Inimigo(True)
+INIMIGO = Inimigo()
 
 # Apresenta o conteúdo desenhado na screen
 pygame.display.flip()
