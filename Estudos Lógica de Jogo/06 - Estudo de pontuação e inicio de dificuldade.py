@@ -58,7 +58,8 @@ TAM_INIMIGO_Y = 70
 COR_INIMIGO = VERMELHO_ESCURO
 
 # Comportamento do Inimigo
-VELOCIDADE_X = -10
+VELOCIDADE_X_INICIAL = -10
+VELOCIDADE_X = VELOCIDADE_X_INICIAL
 
 # Ativação ou não dos colliders
 COLLIDERS = True
@@ -206,12 +207,14 @@ class Sol:
     def draw(self):
         pygame.draw.circle(screen, self.cor, self.centro, RAIO_SOL)
 
+
 class Score:
 
     def __init__(self, fonte, pos, cor=BRANCO):
         self.fonte = fonte
         self.pos = pos
         self.cor = cor
+        self.high_score = 0.0
         self.reset()
 
     def reset(self):
@@ -228,6 +231,9 @@ class Score:
         if self.tempo_ponto >= INTERVALO_PONTOS:
             self.tempo_ponto -= INTERVALO_PONTOS
             self.pontos += 1 * self.multiplicador
+
+            if self.pontos > self.high_score:
+                self.high_score = self.pontos
         
         if self.tempo_threshold >= TEMPO_THRESHOLD:
             self.tempo_threshold -= TEMPO_THRESHOLD
@@ -236,7 +242,7 @@ class Score:
         
     def draw(self):
         # :06d formata o inteiro com 6 dígitos preenchidos com zero (000000)
-        texto = f'Pontuação: {int(self.pontos):06d} (x{self.multiplicador:.1f})'
+        texto = f'HI {int(self.high_score):06d} | Pontuação: {int(self.pontos):06d} (x{self.multiplicador:.1f})'
         desenhar_texto(texto, self.fonte, self.pos, self.cor, alinhamento='direita')
 
 def desenhar_texto(texto, fonte, pos, cor=BRANCO, alinhamento = 'esquerda'):
@@ -255,6 +261,20 @@ def desenhar_texto(texto, fonte, pos, cor=BRANCO, alinhamento = 'esquerda'):
 def aumenta_vel_inimigos():
     global VELOCIDADE_X
     VELOCIDADE_X -= INCREMENTO_MULTIPLICADOR
+
+def reiniciar_jogo():
+    global JOGADOR, IDX_INIMIGO, IDX_ASTRO, VELOCIDADE_X
+
+    VELOCIDADE_X = VELOCIDADE_X_INICIAL
+    JOGADOR = Jogador()
+
+    IDX_INIMIGO = random.randint(0, len(INIMIGO) - 1)
+    INIMIGO[IDX_INIMIGO].reset()
+
+    IDX_ASTRO = 0
+    ASTROS[IDX_ASTRO].reset()
+
+    SCORE.reset()
 
 # Cria a tela do jogo e define o relogio
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
@@ -308,7 +328,11 @@ while running:
 
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_SPACE:
-                JOGADOR.jump()
+                if JOGADOR.vivo:
+                    JOGADOR.jump()
+
+                else:
+                    reiniciar_jogo()
 
     # 2 att do jogador
     JOGADOR.update(INIMIGO[IDX_INIMIGO])
