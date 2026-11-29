@@ -79,7 +79,7 @@ il  = (255, 255, 255)
 normais = normal_vertice(vertices, triangulos)
 
 # modos de sombreamento
-modos = ["constante", "gouraud"]
+modos = ["constante", "gouraud", "phong"]
 modo = "constante"
 
 # calcular cores conforme o modo selecionado
@@ -89,6 +89,10 @@ def calcular_cores():
 
     elif modo == "gouraud":
         return cores_gouraud(vertices, triangulos, normais, luz, S, ka, kd, ks, n, ila, il)
+
+    # phong calcula durante a rasterizacao, pixel por pixel
+    elif modo == "phong":
+        return None
 
 cores = calcular_cores()
 
@@ -122,6 +126,10 @@ while running:
                 modo = "gouraud"
                 cores = calcular_cores()
 
+            elif event.key == pygame.K_p:
+                modo = "phong"
+                cores = calcular_cores()
+
         if event.type == pygame.MOUSEBUTTONDOWN:
             if event.button == 1 and botao_rect.collidepoint(event.pos):
                 trocar_modo()
@@ -141,15 +149,29 @@ while running:
     # converter vertices para Vec3d para os calculos de iluminacao
     vertices = [Vec3d(x, y, z) for x, y, z in vertices_tela]
 
-    for tri, cor in zip(triangulos, cores):
-        if cor is None:
-            continue
+    if modo == "phong":
+        for tri in triangulos:
+            a, b, c = tri
+            N = normal_face(vertices[a], vertices[b], vertices[c])
 
-        pts = [srt(vertices_tela[k]) for k in tri]
-        if modo == "constante":
-            fillpoly(pts, cor)
-        elif modo == "gouraud":
-            fillpoly_gouraud(pts, cor)
+            if prod_escalar(N, S) <= 0:
+                continue
+
+            pts = [srt(vertices_tela[k]) for k in tri]
+            normais_tri = [normais[k] for k in tri]
+
+            fillpoly_phong(pts, normais_tri, luz, S, ka, kd, ks, n, ila, il)
+
+    else:
+        for tri, cor in zip(triangulos, cores):
+            if cor is None:
+                continue
+
+            pts = [srt(vertices_tela[k]) for k in tri]
+            if modo == "constante":
+                fillpoly(pts, cor)
+            elif modo == "gouraud":
+                fillpoly_gouraud(pts, cor)
 
     # desenha o sol
     vertices_sol = gerar_esfera(POS_SOL, 30, ANEIS, FATIAS)

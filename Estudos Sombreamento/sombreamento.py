@@ -1,4 +1,4 @@
-# funcao de sombreamento
+# iluminacao, calculos de normais, cores, metodos de sombreamento
 
 from vec3d import *
 
@@ -58,7 +58,6 @@ def cores_constante(vertices, triangulos, luz, S, ka, kd, ks, n, ila, il):
 
     return cores
 
-
 # == gouraud
 def normal_vertice(vertices, triangulos):
     somas = [Vec3d(0, 0, 0) for _ in vertices]
@@ -84,6 +83,3 @@ def cores_gouraud(vertices, triangulos, normais, luz, S, ka, kd, ks, n, ila, il)
         else:
             resultado.append((cores_v[a], cores_v[b], cores_v[c]))
     return resultado
-
-
-# == phong
