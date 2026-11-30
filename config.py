@@ -76,4 +76,4 @@ BONUS_OBSTACULO = 10
 # Depuração e sombreamento
 COLLIDERS_INICIAL = False
 ARESTAS_INICIAL = False
-MODOS_SOMBREAMENTO = ["Constante", "Gouraud", "Phong"]
+MODOS_SOMBREAMENTO = ["constante", "gouraud", "phong"]
