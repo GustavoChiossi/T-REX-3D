@@ -4,4 +4,10 @@
 
 /Estudos Alvo/__pycache__/
 
+__pycache__/
+*/__pycache__/
+*.pyc
+
+Trabalho 2 - CG 2026_cópia.pdf
+
 .venv
