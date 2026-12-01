@@ -21,7 +21,7 @@ from config import (
     TILE,
     WIDTH,
 )
-from cores import MAT_CACTO, MAT_CHAO, MAT_CHAO_FRENTE
+from cores import FUNDO_TRANSPARENTE, MAT_CACTO, MAT_CHAO, MAT_CHAO_FRENTE
 from malhas import MALHA_CACTO
 from raster import (
     avaliar_phong_vetorial,
@@ -31,20 +31,103 @@ from raster import (
 )
 from sombreamento import (
     centroide,
-    iluminacao,
     normal_face,
     normal_vertice,
-    para_255,
 )
 from vec3d import Vec3d, prod_escalar
 
 
+def _avaliar_phong_terreno(Px, Py, Pz, Nx, Ny, Nz, mat, luz, S, ila, il):
+    """Iluminação RGB local (ambiente + difusa + especular) em lote float32 para o terreno."""
+    Lx = np.float32(luz.x) - Px
+    Ly = np.float32(luz.y) - Py
+    Lz = np.float32(luz.z) - Pz
+    dist2 = Lx * Lx
+    dist2 += Ly * Ly
+    dist2 += Lz * Lz
+    inv_l = np.reciprocal(
+        np.maximum(np.sqrt(dist2, out=dist2), np.float32(1e-8)), out=dist2
+    )
+    Lx *= inv_l
+    Ly *= inv_l
+    Lz *= inv_l
+
+    nl = Nx * Lx
+    nl += Ny * Ly
+    nl += Nz * Lz
+    pos = nl > np.float32(0.0)
+    dif = np.where(pos, nl, np.float32(0.0))
+
+    ila_f = np.asarray(ila, dtype=np.float32)
+    il_f = np.asarray(il, dtype=np.float32)
+    amb = ila_f * np.asarray(mat.ka, dtype=np.float32)
+    il_kd = il_f * np.asarray(mat.kd, dtype=np.float32)
+    ks = np.asarray(mat.ks, dtype=np.float32)
+
+    out = np.empty((Px.shape[0], 3), dtype=np.uint8)
+    tmp = np.empty_like(dif)
+    if ks.any():
+        two_nl = np.float32(2.0) * nl
+        rs = (two_nl * Nx - Lx) * np.float32(S.x)
+        rs += (two_nl * Ny - Ly) * np.float32(S.y)
+        rs += (two_nl * Nz - Lz) * np.float32(S.z)
+        np.maximum(rs, np.float32(0.0), out=rs)
+        esp = np.where(pos, rs, np.float32(0.0))
+        p = int(mat.n)
+        if p == mat.n and p >= 0:
+            pot = np.ones_like(esp)
+            base = esp
+            while p > 0:
+                if p & 1:
+                    pot *= base
+                p >>= 1
+                if p:
+                    base = base * base
+        else:
+            pot = esp ** np.float32(mat.n)
+        il_ks = il_f * ks
+        for c in range(3):
+            np.multiply(dif, il_kd[c], out=tmp)
+            tmp += amb[c]
+            tmp += pot * il_ks[c]
+            np.clip(tmp, np.float32(0.0), np.float32(255.0), out=tmp)
+            np.rint(tmp, out=tmp)
+            out[:, c] = tmp.astype(np.uint8)
+    else:
+        for c in range(3):
+            np.multiply(dif, il_kd[c], out=tmp)
+            tmp += amb[c]
+            np.clip(tmp, np.float32(0.0), np.float32(255.0), out=tmp)
+            np.rint(tmp, out=tmp)
+            out[:, c] = tmp.astype(np.uint8)
+    return out
+
+
 class Terreno:
-    """Plano do terreno subdividido em ladrilhos 3D projetados uma vez e iluminados pelo Astro."""
+    """Plano do terreno subdividido em ladrilhos 3D rasterizados com FillPoly + Z-buffer (Constante, Gouraud e Phong)."""
 
     def __init__(self):
         self.faces_mundo = []
-        self.cache = []
+        self.bbox = (0, 0, -1, -1)
+        self._grid = None
+        self._surf = None
+        self._tem_vazio = False
+        self._ultimo_modo = None
+        self._ultimas_cores = None
+        self._ultima_luz_suave = None
+        self._buf_rgb = None
+        self._buf_flat = None
+        self._gx = self._gy = None
+        self.fcx = self.fcy = self.fcz = None
+        self.fnx = self.fny = self.fnz = None
+        self.ka = self.kd = self.ks = self.n_exp = None
+        self.vx = self.vy = self.vz = None
+        self.vnx = self.vny = self.vnz = None
+        self.vka = self.vkd = self.vks = self.vn_exp = None
+        self._va = self._vb = self._vc = None
+        self._wa = self._wb = self._wc = None
+        self._tmp_g = None
+        self._planos_phong = []
         self._gerar()
 
     def _gerar(self):
@@ -73,8 +156,45 @@ class Terreno:
             x += TILE
 
     def preparar(self, visao):
-        """Projeta o terreno estático pelo pipeline de Alvy Ray Smith."""
-        self.cache = []
+        """Projeta o terreno estático pelo pipeline de Alvy Ray Smith e pré-resolve os spans."""
+        ys_l, x0_l, cnt_l, xesq_l, zesq_l, tz_l, tile_id_l, tri_id_l = ([] for _ in range(8))
+        w0_l, w1_l, tw0_l, tw1_l = ([] for _ in range(4))
+        px0, py0, pz0, tpx, tpy, tpz = ([] for _ in range(6))
+        nx0, ny0, nz0, tnx, tny, tnz = ([] for _ in range(6))
+        fcx_l, fcy_l, fcz_l = [], [], []
+        fnx_l, fny_l, fnz_l = [], [], []
+        ka_l, kd_l, ks_l, n_l = [], [], [], []
+        vx_l, vy_l, vz_l = [], [], []
+        vnx_l, vny_l, vnz_l = [], [], []
+        vka_l, vkd_l, vks_l, vn_l = [], [], [], []
+        vert_map = {}
+        tri_verts_l = []
+        xmin_o, ymin_o, xmax_o, ymax_o = WIDTH, HEIGHT, -1, -1
+
+        def _id_vertice(pos, normal, mat):
+            eh_frente = mat is MAT_CHAO_FRENTE
+            chave = (
+                round(pos[0], 5),
+                round(pos[1], 5),
+                round(pos[2], 5),
+                eh_frente,
+            )
+            idx = vert_map.get(chave)
+            if idx is None:
+                idx = len(vx_l)
+                vert_map[chave] = idx
+                vx_l.append(pos[0])
+                vy_l.append(pos[1])
+                vz_l.append(pos[2])
+                vnx_l.append(normal.x)
+                vny_l.append(normal.y)
+                vnz_l.append(normal.z)
+                vka_l.append(mat.ka)
+                vkd_l.append(mat.kd)
+                vks_l.append(mat.ks)
+                vn_l.append(mat.n)
+            return idx
+
         for verts, normal, mat in self.faces_mundo:
             pts = visao.projetar_lista(verts)
             cod_and = 0xFF
@@ -84,32 +204,279 @@ class Terreno:
                 cod_or |= p[3]
             if cod_and != 0 or (cod_or & (PERTO | LONGE)):
                 continue
-            n = len(verts)
-            centro = Vec3d(
-                sum(v[0] for v in verts) / n,
-                sum(v[1] for v in verts) / n,
-                sum(v[2] for v in verts) / n,
-            )
-            poligono = [(p[0], p[1]) for p in pts]
-            self.cache.append((poligono, centro, normal, mat))
 
-    def desenhar(self, screen, luz_pos, S_olho, ila, il):
-        for poligono, centro, normal, mat in self.cache:
-            cor = para_255(
-                iluminacao(
-                    centro,
-                    normal,
+            tile_idx = len(fcx_l)
+            n = len(verts)
+            fcx_l.append(sum(v[0] for v in verts) / n)
+            fcy_l.append(sum(v[1] for v in verts) / n)
+            fcz_l.append(sum(v[2] for v in verts) / n)
+            fnx_l.append(normal.x)
+            fny_l.append(normal.y)
+            fnz_l.append(normal.z)
+            ka_l.append(mat.ka)
+            kd_l.append(mat.kd)
+            ks_l.append(mat.ks)
+            n_l.append(mat.n)
+
+            v_ids = [_id_vertice(v, normal, mat) for v in verts]
+
+            for tri in ((0, 1, 2), (0, 2, 3)):
+                tri_idx = len(tri_verts_l)
+                tri_verts_l.append((v_ids[tri[0]], v_ids[tri[1]], v_ids[tri[2]]))
+                p_tri = [(pts[i][0], pts[i][1], pts[i][2]) for i in tri]
+                v0, v1, v2 = verts[tri[0]], verts[tri[1]], verts[tri[2]]
+                attrs = [
+                    (1.0, 0.0, v0[0], v0[1], v0[2], normal.x, normal.y, normal.z),
+                    (0.0, 1.0, v1[0], v1[1], v1[2], normal.x, normal.y, normal.z),
+                    (0.0, 0.0, v2[0], v2[1], v2[2], normal.x, normal.y, normal.z),
+                ]
+                for y, x_ini, x_fim, x_esq, x_dir, z_esq, z_dir, a_esq, a_dir in spans_arestas_triangulo(p_tri, attrs):
+                    if x_ini < xmin_o:
+                        xmin_o = x_ini
+                    if x_fim > xmax_o:
+                        xmax_o = x_fim
+                    if y < ymin_o:
+                        ymin_o = y
+                    if y > ymax_o:
+                        ymax_o = y
+
+                    inv_dx = 1.0 / (x_dir - x_esq) if x_dir != x_esq else 0.0
+                    ys_l.append(y)
+                    x0_l.append(x_ini)
+                    cnt_l.append(x_fim - x_ini + 1)
+                    xesq_l.append(x_esq)
+                    zesq_l.append(z_esq)
+                    tz_l.append((z_dir - z_esq) * inv_dx)
+                    tile_id_l.append(tile_idx)
+                    tri_id_l.append(tri_idx)
+
+                    w0_l.append(a_esq[0]); tw0_l.append((a_dir[0] - a_esq[0]) * inv_dx)
+                    w1_l.append(a_esq[1]); tw1_l.append((a_dir[1] - a_esq[1]) * inv_dx)
+                    px0.append(a_esq[2]); tpx.append((a_dir[2] - a_esq[2]) * inv_dx)
+                    py0.append(a_esq[3]); tpy.append((a_dir[3] - a_esq[3]) * inv_dx)
+                    pz0.append(a_esq[4]); tpz.append((a_dir[4] - a_esq[4]) * inv_dx)
+                    nx0.append(a_esq[5]); tnx.append((a_dir[5] - a_esq[5]) * inv_dx)
+                    ny0.append(a_esq[6]); tny.append((a_dir[6] - a_esq[6]) * inv_dx)
+                    nz0.append(a_esq[7]); tnz.append((a_dir[7] - a_esq[7]) * inv_dx)
+
+        if not cnt_l:
+            return
+
+        counts = np.array(cnt_l, dtype=np.int32)
+        span = np.repeat(np.arange(len(cnt_l)), counts)
+        offsets = np.cumsum(counts) - counts
+        xs = np.arange(int(counts.sum()), dtype=np.int32) - offsets[span] + np.array(x0_l, dtype=np.int32)[span]
+        ys = np.array(ys_l, dtype=np.int32)[span]
+        dx = xs.astype(np.float32) - np.array(xesq_l, dtype=np.float32)[span]
+        zs = np.array(zesq_l, dtype=np.float32)[span] + dx * np.array(tz_l, dtype=np.float32)[span]
+
+        z_local = np.full((HEIGHT, WIDTH), np.inf, dtype=np.float32)
+        np.minimum.at(z_local, (ys, xs), zs)
+        win = zs == z_local[ys, xs]
+
+        idx_pix = np.flatnonzero(win)
+        pix_grid = np.full((HEIGHT, WIDTH), -1, dtype=np.int32)
+        pix_grid[ys[idx_pix], xs[idx_pix]] = idx_pix
+        unicos = np.unique(pix_grid[ys[idx_pix], xs[idx_pix]])
+        gx_raw = xs[unicos] - xmin_o
+        gy_raw = ys[unicos] - ymin_o
+        unicos = unicos[np.lexsort((gy_raw, gx_raw))]
+
+        sp_u = span[unicos]
+        dx_f = dx[unicos]
+        gx = xs[unicos] - xmin_o
+        gy = ys[unicos] - ymin_o
+
+        tile_ids = np.array(tile_id_l, dtype=np.int32)[sp_u]
+        w = xmax_o - xmin_o + 1
+        h = ymax_o - ymin_o + 1
+        grid = np.full((w, h), -1, dtype=np.int32)
+        grid[gx, gy] = tile_ids
+
+        self.bbox = (xmin_o, ymin_o, xmax_o, ymax_o)
+        self._tem_vazio = bool((grid < 0).any())
+        if self._tem_vazio:
+            grid[grid < 0] = len(fcx_l)
+        self._grid = grid
+        self._surf = pygame.Surface((w, h))
+        if self._tem_vazio:
+            self._surf.set_colorkey(FUNDO_TRANSPARENTE)
+            self._buf_rgb = np.full((w, h, 3), FUNDO_TRANSPARENTE, dtype=np.uint8)
+            self._buf_flat = None
+        else:
+            self._buf_rgb = np.empty((w, h, 3), dtype=np.uint8)
+            self._buf_flat = self._buf_rgb.reshape(-1, 3)
+
+        self._gx = gx
+        self._gy = gy
+        self._ultimo_modo = None
+        self._ultimas_cores = None
+        self._ultima_luz_suave = None
+
+        self.fcx = np.array(fcx_l, dtype=np.float32)
+        self.fcy = np.array(fcy_l, dtype=np.float32)
+        self.fcz = np.array(fcz_l, dtype=np.float32)
+        self.fnx = np.array(fnx_l, dtype=np.float32)
+        self.fny = np.array(fny_l, dtype=np.float32)
+        self.fnz = np.array(fnz_l, dtype=np.float32)
+        self.ka = np.array(ka_l, dtype=np.float32)
+        self.kd = np.array(kd_l, dtype=np.float32)
+        self.ks = np.array(ks_l, dtype=np.float32)
+        self.n_exp = np.array(n_l, dtype=np.float32)
+
+        self.vx = np.array(vx_l, dtype=np.float32)
+        self.vy = np.array(vy_l, dtype=np.float32)
+        self.vz = np.array(vz_l, dtype=np.float32)
+        self.vnx = np.array(vnx_l, dtype=np.float32)
+        self.vny = np.array(vny_l, dtype=np.float32)
+        self.vnz = np.array(vnz_l, dtype=np.float32)
+        self.vka = np.array(vka_l, dtype=np.float32)
+        self.vkd = np.array(vkd_l, dtype=np.float32)
+        self.vks = np.array(vks_l, dtype=np.float32)
+        self.vn_exp = np.array(vn_l, dtype=np.float32)
+
+        tri_ids = np.array(tri_id_l, dtype=np.int32)[sp_u]
+        tri_verts_arr = np.array(tri_verts_l, dtype=np.int32)
+        self._va = tri_verts_arr[tri_ids, 0]
+        self._vb = tri_verts_arr[tri_ids, 1]
+        self._vc = tri_verts_arr[tri_ids, 2]
+
+        wa = np.array(w0_l, dtype=np.float32)[sp_u] + dx_f * np.array(tw0_l, dtype=np.float32)[sp_u]
+        wb = np.array(w1_l, dtype=np.float32)[sp_u] + dx_f * np.array(tw1_l, dtype=np.float32)[sp_u]
+        self._wa = wa
+        self._wb = wb
+        self._wc = np.float32(1.0) - wa - wb
+        self._tmp_g = np.empty(len(unicos), dtype=np.float32)
+
+        Px = np.array(px0, dtype=np.float32)[sp_u] + dx_f * np.array(tpx, dtype=np.float32)[sp_u]
+        Py = np.array(py0, dtype=np.float32)[sp_u] + dx_f * np.array(tpy, dtype=np.float32)[sp_u]
+        Pz = np.array(pz0, dtype=np.float32)[sp_u] + dx_f * np.array(tpz, dtype=np.float32)[sp_u]
+
+        Nx = np.array(nx0, dtype=np.float32)[sp_u] + dx_f * np.array(tnx, dtype=np.float32)[sp_u]
+        Ny = np.array(ny0, dtype=np.float32)[sp_u] + dx_f * np.array(tny, dtype=np.float32)[sp_u]
+        Nz = np.array(nz0, dtype=np.float32)[sp_u] + dx_f * np.array(tnz, dtype=np.float32)[sp_u]
+        inv_n = np.float32(1.0) / np.maximum(np.sqrt(Nx * Nx + Ny * Ny + Nz * Nz), np.float32(1e-8))
+        Nx *= inv_n
+        Ny *= inv_n
+        Nz *= inv_n
+
+        m_fr = self.fnz[tile_ids] > 0.5
+        m_top = ~m_fr
+        self._planos_phong = []
+        if m_top.any():
+            self._planos_phong.append(
+                (MAT_CHAO, gx[m_top], gy[m_top], Px[m_top], Py[m_top], Pz[m_top], Nx[m_top], Ny[m_top], Nz[m_top])
+            )
+        if m_fr.any():
+            self._planos_phong.append(
+                (MAT_CHAO_FRENTE, gx[m_fr], gy[m_fr], Px[m_fr], Py[m_fr], Pz[m_fr], Nx[m_fr], Ny[m_fr], Nz[m_fr])
+            )
+
+    def _precisa_atualizar_suave(self, modo, luz_pos, ila, il):
+        if self._ultimo_modo != modo or self._ultima_luz_suave is None:
+            return True
+        lx, ly, lz, ila0, il0 = self._ultima_luz_suave
+        if abs(luz_pos.x - lx) >= 0.08 or abs(luz_pos.y - ly) >= 0.08 or abs(luz_pos.z - lz) >= 0.08:
+            return True
+        return any(abs(a - b) >= 2 for a, b in zip(ila, ila0)) or any(
+            abs(a - b) >= 2 for a, b in zip(il, il0)
+        )
+
+    def _evitar_colorkey_buf(self):
+        col = (
+            (self._buf_rgb[self._gx, self._gy, 0] == 255)
+            & (self._buf_rgb[self._gx, self._gy, 1] == 0)
+            & (self._buf_rgb[self._gx, self._gy, 2] == 255)
+        )
+        if col.any():
+            gx_c = self._gx[col]
+            gy_c = self._gy[col]
+            self._buf_rgb[gx_c, gy_c, 2] = 254
+
+    def desenhar(self, screen, modo, luz_pos, S_olho, ila, il):
+        if self._grid is None:
+            return
+
+        if modo == "constante":
+            cores_tiles = avaliar_phong_vetorial(
+                self.fcx,
+                self.fcy,
+                self.fcz,
+                self.fnx,
+                self.fny,
+                self.fnz,
+                luz_pos,
+                S_olho,
+                self.ka,
+                self.kd,
+                self.ks,
+                self.n_exp,
+                ila,
+                il,
+            )
+            if (
+                self._ultimo_modo != "constante"
+                or self._ultimas_cores is None
+                or not np.array_equal(cores_tiles, self._ultimas_cores)
+            ):
+                self._ultimo_modo = "constante"
+                self._ultimas_cores = cores_tiles
+                tabela = (
+                    np.vstack([cores_tiles, np.array([FUNDO_TRANSPARENTE], dtype=np.uint8)])
+                    if self._tem_vazio
+                    else cores_tiles
+                )
+                pygame.surfarray.blit_array(self._surf, tabela[self._grid])
+
+        elif modo == "gouraud":
+            if self._precisa_atualizar_suave("gouraud", luz_pos, ila, il):
+                self._ultimo_modo = "gouraud"
+                self._ultima_luz_suave = (luz_pos.x, luz_pos.y, luz_pos.z, ila, il)
+                cores_vf = avaliar_phong_vetorial(
+                    self.vx,
+                    self.vy,
+                    self.vz,
+                    self.vnx,
+                    self.vny,
+                    self.vnz,
                     luz_pos,
                     S_olho,
-                    mat.ka,
-                    mat.kd,
-                    mat.ks,
-                    mat.n,
+                    self.vka,
+                    self.vkd,
+                    self.vks,
+                    self.vn_exp,
                     ila,
                     il,
-                )
-            )
-            pygame.draw.polygon(screen, cor, poligono)
+                ).astype(np.float32)
+                for c in range(3):
+                    col = cores_vf[:, c]
+                    np.multiply(self._wa, col[self._va], out=self._tmp_g)
+                    self._tmp_g += self._wb * col[self._vb]
+                    self._tmp_g += self._wc * col[self._vc]
+                    np.clip(self._tmp_g, np.float32(0.0), np.float32(255.0), out=self._tmp_g)
+                    np.rint(self._tmp_g, out=self._tmp_g)
+                    canal = self._tmp_g.astype(np.uint8)
+                    if self._buf_flat is not None:
+                        self._buf_flat[:, c] = canal
+                    else:
+                        self._buf_rgb[self._gx, self._gy, c] = canal
+                if self._tem_vazio:
+                    self._evitar_colorkey_buf()
+                pygame.surfarray.blit_array(self._surf, self._buf_rgb)
+
+        else:
+            if self._precisa_atualizar_suave("phong", luz_pos, ila, il):
+                self._ultimo_modo = "phong"
+                self._ultima_luz_suave = (luz_pos.x, luz_pos.y, luz_pos.z, ila, il)
+                for mat, gx_p, gy_p, Px, Py, Pz, Nx, Ny, Nz in self._planos_phong:
+                    self._buf_rgb[gx_p, gy_p] = _avaliar_phong_terreno(
+                        Px, Py, Pz, Nx, Ny, Nz, mat, luz_pos, S_olho, ila, il
+                    )
+                if self._tem_vazio:
+                    self._evitar_colorkey_buf()
+                pygame.surfarray.blit_array(self._surf, self._buf_rgb)
+
+        screen.blit(self._surf, (self.bbox[0], self.bbox[1]))
 
 
 class CactoDecorativo:

@@ -6,7 +6,6 @@ import pygame
 
 from alvyray import Visualizacao
 from config import (
-    ANGULO_CAMERA,
     ARESTAS_INICIAL,
     CACTOS_FUNDO,
     COLLIDERS_INICIAL,
@@ -218,8 +217,8 @@ class Jogo:
         astro.desenhar(self.visao, modo, luz_pos, self.dir_olho_vec, ila, il)
         blitar_buffer(self.screen)
 
-        # 3. Terreno 3D iluminado pelo Sol/Lua
-        self.terreno.desenhar(self.screen, luz_pos, self.dir_olho_vec, ila, il)
+        # 3. Terreno 3D iluminado pelo Sol/Lua (FillPoly + Z-buffer: Constante, Gouraud e Phong)
+        self.terreno.desenhar(self.screen, modo, luz_pos, self.dir_olho_vec, ila, il)
 
         # 4. Cactos decorativos de fundo, Jogador (Cubo) e Inimigos (Esferas) com Z-buffer compartilhado
         arestas = [] if self.mostrar_arestas else None
