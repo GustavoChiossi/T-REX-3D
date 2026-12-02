@@ -1,40 +1,34 @@
-# modulo raster v2 (simplificado)
-
-"""Rasterizador scanline FillPoly com Z-buffer e sombreamentos Constante, Gouraud e Phong."""
+# rasterizador scanline FillPoly com Z-buffer e sombreamentos Constante, Gouraud e Phong
 
 import math
-
 import numpy as np
 import pygame
-
 from alvyray import LONGE, PERTO
 from config import HEIGHT, WIDTH
 from cores import FUNDO_TRANSPARENTE
-from sombreamento import cores_constante, cores_gouraud, normal_face, normal_vertice, para_255
+from sombreamento import *
 from vec3d import Vec3d, prod_escalar
 
-cor_buf = np.full((HEIGHT, WIDTH, 3), FUNDO_TRANSPARENTE, dtype=np.uint8)
-z_buf = np.full((HEIGHT, WIDTH), np.inf, dtype=np.float32)
+cor_buf = np.full((HEIGHT, WIDTH, 3), FUNDO_TRANSPARENTE, dtype=np.uint8)   # buffer de cor
+z_buf = np.full((HEIGHT, WIDTH), np.inf, dtype=np.float32)                  # z-buffer
 
-# Retângulo sujo [x0, y0, x1, y1]: região desenhada no frame atual.
+# retângulo sujo [x0, y0, x1, y1]: região desenhada no frame atual (ajuda a limpar a tela inteira)
 _dirty = [0, 0, WIDTH - 1, HEIGHT - 1]
 
-
+# modifica o retângulo para incluir área nova
 def marcar_dirty(x0, y0, x1, y1):
     _dirty[:] = min(_dirty[0], x0), min(_dirty[1], y0), max(_dirty[2], x1), max(_dirty[3], y1)
 
-
+# limpa apenas a região suja do frame anterior
 def limpar():
-    """Limpa apenas a região suja do frame anterior."""
-    x0, y0, x1, y1 = _dirty
+    x0, y0, x1, y1 = _dirty # verifica se o retângulo é válido
     if x0 <= x1 and y0 <= y1:
         cor_buf[y0 : y1 + 1, x0 : x1 + 1] = FUNDO_TRANSPARENTE
         z_buf[y0 : y1 + 1, x0 : x1 + 1] = np.inf
     _dirty[:] = WIDTH, HEIGHT, -1, -1
 
-
+# transfere somente a área desenhada do buffer para a tela do Pygame
 def blitar_buffer(screen):
-    """Transfere somente a área desenhada do buffer para a tela do Pygame."""
     x0, y0, x1, y1 = _dirty
     if x0 > x1 or y0 > y1:
         return
@@ -42,24 +36,20 @@ def blitar_buffer(screen):
     superficie.set_colorkey(FUNDO_TRANSPARENTE)
     screen.blit(superficie, (x0, y0))
 
-
-def _evitar_colorkey(rgb):
-    """Troca (255, 0, 255) por (255, 0, 254) para o pixel não sumir no colorkey."""
+def _evitar_colorkey(rgb): # troca (255, 0, 255) por (255, 0, 254), p pixel não sumir no colorkey
     rgb[(rgb[:, 0] == 255) & (rgb[:, 1] == 0) & (rgb[:, 2] == 255), 2] = 254
     return rgb
 
-
+# tratamento das cores R G B
 def _para_rgb(val):
     return _evitar_colorkey(np.clip(np.rint(val), 0, 255).astype(np.uint8))
 
-
+# escreve pixels pré-computados no Z-buffer e buffer de cor compartilhados
 def escrever_pixels_zbuffer(ys, xs, zs, rgb, bbox):
-    """Escreve pixels pré-computados no Z-buffer e buffer de cor compartilhados."""
-    marcar_dirty(*bbox)
+    marcar_dirty(*bbox) # marca área usada
     m = zs < z_buf[ys, xs]
     z_buf[ys[m], xs[m]] = zs[m]
     cor_buf[ys[m], xs[m]] = rgb[m]
-
 
 def spans_arestas_triangulo(pontos, attrs_por_vertice=None):
     """
@@ -113,7 +103,6 @@ def spans_arestas_triangulo(pontos, attrs_por_vertice=None):
             spans.append((y, x_ini, x_fim, esq[0], dir_[0], esq[1], dir_[1], a_esq, a_dir))
     return spans
 
-
 def avaliar_phong_vetorial(Px, Py, Pz, Nx, Ny, Nz, luz, S, ka, kd, ks, n_exp, ila, il):
     """
     Iluminação RGB (ambiente + difusa + especular) por pixel, em lote.
@@ -132,7 +121,6 @@ def avaliar_phong_vetorial(Px, Py, Pz, Nx, Ny, Nz, luz, S, ka, kd, ks, n_exp, il
     ka, kd, ks = np.asarray(ka), np.asarray(kd), np.asarray(ks)
     ila, il = np.asarray(ila), np.asarray(il)
     return _para_rgb(ila * ka + il * (kd * dif[:, None] + ks * esp[:, None]))
-
 
 def _rasterizar_lote(itens, attrs_de):
     """
@@ -170,7 +158,7 @@ def _rasterizar_lote(itens, attrs_de):
     dx = xs.astype(np.float32) - np.array(xesq_l, dtype=np.float32)[span]
     zs = np.array(zesq_l, dtype=np.float32)[span] + dx * np.array(tz_l, dtype=np.float32)[span]
 
-    # Descarta o que já está atrás; minimum.at resolve pixels disputados no mesmo lote.
+    # descarta o que já está atrás; minimum.at resolve pixels disputados no mesmo lote.
     m = zs < z_buf[ys, xs]
     ys, xs, dx, zs, span = ys[m], xs[m], dx[m], zs[m], span[m]
     np.minimum.at(z_buf, (ys, xs), zs)
@@ -184,25 +172,22 @@ def _rasterizar_lote(itens, attrs_de):
     A = A0[span] + dx[:, None] * TA[span]
     return ys, xs, A, np.array(id_l, dtype=np.int32)[span]
 
-
+# itens: (pontos, cor)
 def _rasterizar_lote_constante(itens):
-    """Itens: (pontos, cor)."""
     res = _rasterizar_lote(itens, lambda it: None)
     if res is not None:
         ys, xs, _, ids = res
         cor_buf[ys, xs] = np.array([it[1] for it in itens], dtype=np.uint8)[ids]
 
-
+# itens: (pontos, (cor0, cor1, cor2)) - interpola a cor dos vértices
 def _rasterizar_lote_gouraud(itens):
-    """Itens: (pontos, (cor0, cor1, cor2)) — interpola a cor dos vértices."""
     res = _rasterizar_lote(itens, lambda it: [tuple(map(float, c)) for c in it[1]])
     if res is not None:
         ys, xs, A, _ = res
         cor_buf[ys, xs] = _para_rgb(A)
 
-
+# itens: (pontos, posições no mundo, normais, (ka, kd, ks, n)) - ilumina por pixel
 def _rasterizar_lote_phong(itens, luz, S, ila, il):
-    """Itens: (pontos, posições no mundo, normais, (ka, kd, ks, n)) — ilumina por pixel."""
     res = _rasterizar_lote(
         itens,
         lambda it: [(m[0], m[1], m[2], nv.x, nv.y, nv.z) for m, nv in zip(it[1], it[2])],
@@ -222,7 +207,6 @@ def _rasterizar_lote_phong(itens, luz, S, ila, il):
         Px, Py, Pz, Nx * inv_n, Ny * inv_n, Nz * inv_n, luz, S, ka, kd, ks, n, ila, il
     )
 
-
 def _rasterizar(modo, itens, luz_pos, S_olho, ila, il):
     if modo == "constante":
         _rasterizar_lote_constante(itens)
@@ -231,10 +215,8 @@ def _rasterizar(modo, itens, luz_pos, S_olho, ila, il):
     elif modo == "phong":
         _rasterizar_lote_phong(itens, luz_pos, S_olho, ila, il)
 
-
+# agrupa triângulos de vários objetos em uma única passada de Z-buffer
 class LoteRaster:
-    """Agrupa triângulos de vários objetos em uma única passada de Z-buffer."""
-
     def __init__(self, modo):
         self.modo = modo
         self.itens = []
@@ -243,7 +225,6 @@ class LoteRaster:
         if self.itens:
             _rasterizar(self.modo, self.itens, luz_pos, S_olho, ila, il)
             self.itens.clear()
-
 
 def desenhar_objeto_3d(
     visao, verts_mundo, triangulos, material, modo, luz_pos, S_olho, ila, il,
@@ -259,7 +240,7 @@ def desenhar_objeto_3d(
     pts = visao.projetar_lista(verts_mundo)
     verts_vec = [Vec3d(v[0], v[1], v[2]) for v in verts_mundo]
 
-    # Etapas 2 e 3: guarda só os triângulos dentro do volume e de frente para o olho.
+    # etapas 2 e 3: guarda só os triângulos dentro do volume e de frente para o olho.
     visiveis = []
     for idx, (a, b, c) in enumerate(triangulos):
         cod_and = pts[a][3] & pts[b][3] & pts[c][3]
@@ -276,7 +257,7 @@ def desenhar_objeto_3d(
     if not visiveis:
         return
 
-    # Etapa 4: monta os itens do modo de sombreamento.
+    # etapa 4: monta os itens do modo de sombreamento.
     mat = (material.ka, material.kd, material.ks, material.n)
     if material.emissivo:
         modo = "constante"
