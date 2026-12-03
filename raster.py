@@ -51,7 +51,7 @@ def escrever_pixels_zbuffer(ys, xs, zs, rgb, bbox):
     z_buf[ys[m], xs[m]] = zs[m]
     cor_buf[ys[m], xs[m]] = rgb[m]
 
-def spans_arestas_triangulo(pontos, attrs_por_vertice=None):
+def spans_arestas_triangulo(pontos, attrs_por_vertice=None): # inicio e fim de cada linha, junto com valores que carregam (z e extras)
     """
     Calcula, scanline a scanline, os cruzamentos de um triângulo.
     Retorna spans (y, x_ini, x_fim, x_esq, x_dir, z_esq, z_dir, attrs_esq, attrs_dir),
@@ -65,14 +65,14 @@ def spans_arestas_triangulo(pontos, attrs_por_vertice=None):
     # Cada aresta: (y_ini, y_fim, y_a, [x, z, attrs...], [incrementos por linha])
     arestas = []
     for i in range(3):
-        pa, pb = pontos[i], pontos[(i + 1) % 3]
+        pa, pb = pontos[i], pontos[(i + 1) % 3] # cantos da aresta (AB, BC, CA)
         aa = attrs_por_vertice[i] if attrs_por_vertice else ()
         ab = attrs_por_vertice[(i + 1) % 3] if attrs_por_vertice else ()
-        if pa[1] > pb[1]:
+        if pa[1] > pb[1]: # garante pa como o canto de cima (com y menor)
             pa, pb, aa, ab = pb, pa, ab, aa
         if pa[1] == pb[1]:
             continue  # aresta horizontal nunca cruza uma scanline
-        yi0, yi1 = max(pa[1], y_min), min(pb[1], y_max + 1)
+        yi0, yi1 = max(pa[1], y_min), min(pb[1], y_max + 1) # não conta linha da base (evitar de contar 2 vezes)
         if yi0 >= yi1:
             continue
         inv_dy = 1.0 / (pb[1] - pa[1])
@@ -85,18 +85,18 @@ def spans_arestas_triangulo(pontos, attrs_por_vertice=None):
 
     spans = []
     for y in range(y_min, y_max + 1):
-        cruz = []
+        cruz = [] # onde o triângulo encosta na linha
         for y0, y1, ya, ini, inc in arestas:
-            if y0 <= y < y1:
-                dy = y - ya
-                cruz.append([v + dy * t for v, t in zip(ini, inc)])
-                if len(cruz) == 2:
+            if y0 <= y < y1: # onde a aresta passa por essa linha
+                dy = y - ya  # quantas linhas do topo até ela
+                cruz.append([v + dy * t for v, t in zip(ini, inc)]) # valor atual = valor do topo + descidas × incremento
+                if len(cruz) == 2: # triângulo tem no max 2 cruzamentos por linha
                     break
         if len(cruz) < 2:
             continue
-        esq, dir_ = sorted(cruz, key=lambda c: c[0])
-        x_ini = max(math.ceil(esq[0]), 0)
-        x_fim = min(math.floor(dir_[0]), WIDTH - 1)
+        esq, dir_ = sorted(cruz, key=lambda c: c[0]) # ordena, esq = menor, dir = maior
+        x_ini = max(math.ceil(esq[0]), 0)            # primeiro pixel inteiro dentro
+        x_fim = min(math.floor(dir_[0]), WIDTH - 1)  # ultimo pixel inteiro dentro
         if x_ini <= x_fim:
             a_esq = tuple(esq[2:]) if attrs_por_vertice else None
             a_dir = tuple(dir_[2:]) if attrs_por_vertice else None
@@ -114,7 +114,7 @@ def avaliar_phong_vetorial(Px, Py, Pz, Nx, Ny, Nz, luz, S, ka, kd, ks, n_exp, il
 
     nl = Nx * Lx + Ny * Ly + Nz * Lz
     pos = nl > 0.0
-    dif = np.where(pos, nl, 0.0)
+    dif = np.where(pos, nl, 0.0) # trata números negativos para 0
     rs = (2.0 * nl * Nx - Lx) * S.x + (2.0 * nl * Ny - Ly) * S.y + (2.0 * nl * Nz - Lz) * S.z
     esp = np.where(pos, np.maximum(0.0, rs), 0.0) ** np.asarray(n_exp)
 
@@ -122,30 +122,35 @@ def avaliar_phong_vetorial(Px, Py, Pz, Nx, Ny, Nz, luz, S, ka, kd, ks, n_exp, il
     ila, il = np.asarray(ila), np.asarray(il)
     return _para_rgb(ila * ka + il * (kd * dif[:, None] + ks * esp[:, None]))
 
-def _rasterizar_lote(itens, attrs_de):
+def _rasterizar_lote(itens, attrs_de): # processa lote inteiro de forma vetorizada
     """
     Parte comum aos três modos: gera os spans de todos os triângulos do lote,
     expande em pixels, resolve o Z-buffer e interpola os atributos.
     Retorna (ys, xs, A, item_id) dos pixels vencedores, ou None.
     A tem um atributo interpolado por coluna (ou zero colunas).
     """
-    ys_l, x0_l, cnt_l, xesq_l, zesq_l, tz_l, a0_l, ta_l, id_l = ([] for _ in range(9))
+    # a0 = atributos extras
+    # ta = qto cada atributo extra muda por pixel
+    ys_l, x0_l, cnt_l, xesq_l, zesq_l, tz_l, a0_l, ta_l, id_l = ([] for _ in range(9)) # "colunas"
     for idx, item in enumerate(itens):
+        # p cada triangulo, calcula os spans
         for y, x_ini, x_fim, x_esq, x_dir, z_esq, z_dir, a_esq, a_dir in spans_arestas_triangulo(
-            item[0], attrs_de(item)
+            item[0],       # 3 cantos do triângulo já em pixel
+            attrs_de(item) # atributos (p gouraud e phong)
         ):
-            inv_dx = 1.0 / (x_dir - x_esq) if x_dir != x_esq else 0.0
-            ys_l.append(y)
-            x0_l.append(x_ini)
-            cnt_l.append(x_fim - x_ini + 1)
-            xesq_l.append(x_esq)
-            zesq_l.append(z_esq)
-            tz_l.append((z_dir - z_esq) * inv_dx)
-            a0_l.append(a_esq or ())
+            inv_dx = 1.0 / (x_dir - x_esq) if x_dir != x_esq else 0.0 # se span tem largura 0, usa zero para não dar erro na div
+            ys_l.append(y) # linha que está o span
+            x0_l.append(x_ini) # primeiro pixel inteiro
+            cnt_l.append(x_fim - x_ini + 1) # quanto pixels tem
+            xesq_l.append(x_esq) # x da ponta esquerda
+            zesq_l.append(z_esq) # z da ponta esquerda
+            tz_l.append((z_dir - z_esq) * inv_dx) # qto z muda a cada pixel
+            a0_l.append(a_esq or ()) # extras na ponta esquerda
+            # qto cada extra muda a cada pixel
             ta_l.append(tuple((d - e) * inv_dx for e, d in zip(a_esq, a_dir)) if a_esq else ())
-            id_l.append(idx)
+            id_l.append(idx) # de qual triângulo
 
-    if not cnt_l:
+    if not cnt_l: # caso tenha nenhum span visível, não tem o que fazer
         return None
 
     counts = np.array(cnt_l, dtype=np.int32)
@@ -158,7 +163,7 @@ def _rasterizar_lote(itens, attrs_de):
     dx = xs.astype(np.float32) - np.array(xesq_l, dtype=np.float32)[span]
     zs = np.array(zesq_l, dtype=np.float32)[span] + dx * np.array(tz_l, dtype=np.float32)[span]
 
-    # descarta o que já está atrás; minimum.at resolve pixels disputados no mesmo lote.
+    # descarta o que já está atrás; minimum.at resolve pixels disputados no mesmo lote (zbuffer)
     m = zs < z_buf[ys, xs]
     ys, xs, dx, zs, span = ys[m], xs[m], dx[m], zs[m], span[m]
     np.minimum.at(z_buf, (ys, xs), zs)
@@ -196,7 +201,7 @@ def _rasterizar_lote_phong(itens, luz, S, ila, il):
         return
     ys, xs, A, ids = res
     Px, Py, Pz, Nx, Ny, Nz = A.T
-    inv_n = 1.0 / np.maximum(np.sqrt(Nx * Nx + Ny * Ny + Nz * Nz), 1e-8)
+    inv_n = 1.0 / np.maximum(np.sqrt(Nx * Nx + Ny * Ny + Nz * Nz), 1e-8) # renormaliza
 
     mats = [it[3] for it in itens]
     if all(m == mats[0] for m in mats):

@@ -67,7 +67,7 @@ def cores_constante(vertices, triangulos, luz, S, ka, kd, ks, n, ila, il):
     return cores
 
 # normal unitária média por vértice (compartilhando faces adjacentes)
-def normal_vertice(vertices, triangulos):
+def normal_vertice(vertices, triangulos): # calcula o constante
     # cria lista com vetor zerado para cada vértice
     somas = [Vec3d(0.0, 0.0, 0.0) for _ in vertices]
     for a, b, c in triangulos:
